@@ -38,7 +38,21 @@
             <div class="card-body">
                 <strong>{{ client.name }}</strong><br>
                 Email: {{ client.email }}<br>
-                Progress: {{ client.progress_summary }}
+                <h5 class="mt-2">Progress</h5>
+                <ul>
+                {% for p in client.progress_entries %}
+                    <li>{{ p.created_at.strftime('%Y-%m-%d %H:%M') }} - {{ p.entry }}</li>
+                {% else %}
+                    <li><em>No progress entries yet.</em></li>
+                {% endfor %}
+                </ul>
+
+                <form method="post" action="/add_progress">
+                    <input type="hidden" name="client_id" value="{{ client.id }}">
+                    <input type="hidden" name="trainer_id" value="{{ current_user.id if current_user else '' }}">
+                    <textarea name="entry" class="form-control mb-2" placeholder="Add progress note"></textarea>
+                    <button type="submit" class="btn btn-sm btn-outline-primary">Add Progress</button>
+                </form>
             </div>
         </div>
         {% endfor %}

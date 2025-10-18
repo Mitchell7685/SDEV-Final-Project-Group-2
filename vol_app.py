@@ -12,6 +12,10 @@ basedir = os.path.abspath(os.path.dirname(__file__))
 # Create flask app instance
 vol_app = Flask(__name__)
 vol_app.config["SQLALCHEMY_DATABASE_URI"] = 'sqlite:///' + os.path.join(basedir, 'vol_app.db')
+# Secret key for session management. In production, set a secure env var.
+vol_app.config['SECRET_KEY'] = os.environ.get('VOLGYM_SECRET_KEY', 'dev-secret-key')
+# also set the secret_key attribute (some Flask tooling reads this)
+vol_app.secret_key = vol_app.config['SECRET_KEY']
 
 db = SQLAlchemy(vol_app)
 
@@ -113,7 +117,22 @@ class Booking(db.Model):
 # Database Routs
 @vol_app.route("/")
 def hello_world():
-    return"<p>BDs can be found at >>/clients >>/trainers >>/classes</p>"
+    # Render the main index page so logout redirects to the home UI
+    return render_template('index.html')
+
+
+class Progress(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('client.id'), nullable=False)
+    trainer_id = db.Column(db.Integer, db.ForeignKey('trainer.id'), nullable=True)
+    entry = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    client = db.relationship('Client', backref='progress_entries')
+    trainer = db.relationship('Trainer', backref='progress_entries')
+
+    def __repr__(self):
+        return f'<Progress client={self.client_id} trainer={self.trainer_id} at={self.created_at}>'
 
 @vol_app.route("/clients")
 def get_clients():
@@ -201,8 +220,13 @@ def login():
 
 @vol_app.route('/logout')
 def logout():
-    # Clear the session and redirect to home/index
-    session.clear()
+    # Clear the session and redirect to home/index. Be defensive: if sessions
+    # are unavailable (secret key unset or other env issues) we still redirect.
+    try:
+        session.clear()
+    except RuntimeError:
+        # sessions aren't available; ignore and continue to redirect
+        pass
     return redirect(url_for('hello_world'))
 
 
@@ -222,8 +246,34 @@ def trainer_dashboard():
     # Load classes for that trainer
     classes = GymClass.query.filter_by(trainer_id=trainer.id).all() if trainer else []
 
+    # Load clients for this trainer (clients enrolled in trainer's classes)
+    clients = []
+    if trainer:
+        # collect unique clients across the trainer's classes
+        client_set = set()
+        for c in trainer.classes:
+            for cl in c.clients:
+                if cl.id not in client_set:
+                    client_set.add(cl.id)
+                    clients.append(cl)
+
     # Provide current_user-like object to template (user may be None)
-    return render_template('trainer.html', current_user=user, classes=classes, clients=[])
+    return render_template('trainer.html', current_user=user, classes=classes, clients=clients)
+
+
+
+@vol_app.route('/add_progress', methods=['POST'])
+def add_progress():
+    client_id = request.form.get('client_id', type=int)
+    trainer_id = request.form.get('trainer_id', type=int)
+    entry = request.form.get('entry')
+    if not client_id or not entry:
+        return redirect(url_for('trainer_dashboard'))
+
+    prog = Progress(client_id=client_id, trainer_id=trainer_id, entry=entry)
+    db.session.add(prog)
+    db.session.commit()
+    return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_id}' if trainer_id else ''))
 
 
 # Booking endpoint: expects form POST with client_id and schedule_id
@@ -249,6 +299,21 @@ def book_session():
     booking = Booking(client_id=client_id, schedule_id=schedule_id)
     db.session.add(booking)
     db.session.commit()
+
+    return redirect(url_for('trainee_dashboard', client_id=client_id))
+
+
+@vol_app.route('/cancel_booking', methods=['POST'])
+def cancel_booking():
+    booking_id = request.form.get('booking_id', type=int)
+    client_id = request.form.get('client_id', type=int)
+    if not booking_id or not client_id:
+        return redirect(url_for('trainee_dashboard', client_id=client_id or 0))
+
+    booking = Booking.query.get(booking_id)
+    if booking and booking.client_id == client_id:
+        db.session.delete(booking)
+        db.session.commit()
 
     return redirect(url_for('trainee_dashboard', client_id=client_id))
 
