@@ -1,8 +1,10 @@
 # import modules
-from flask import Flask
+from flask import Flask, render_template, request, redirect, url_for, session
 from flask_sqlalchemy import SQLAlchemy
 import os
 from datetime import datetime
+from sqlalchemy.orm import joinedload
+from werkzeug.security import check_password_hash
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 
@@ -10,8 +12,19 @@ basedir = os.path.abspath(os.path.dirname(__file__))
 # Create flask app instance
 vol_app = Flask(__name__)
 vol_app.config["SQLALCHEMY_DATABASE_URI"] = 'sqlite:///' + os.path.join(basedir, 'vol_app.db')
+# Secret key for session management. In production, set a secure env var.
+vol_app.config['SECRET_KEY'] = os.environ.get('VOLGYM_SECRET_KEY', 'dev-secret-key')
+# also set the secret_key attribute (some Flask tooling reads this)
+vol_app.secret_key = vol_app.config['SECRET_KEY']
 
 db = SQLAlchemy(vol_app)
+
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(150), unique=True, nullable=False)
+    username = db.Column(db.String(150), unique=True)
+    password = db.Column(db.String(150), nullable=False)
+    role = db.Column(db.String(50))  # e.g., 'client' or 'trainer'
 
 # Association table
 client_class = db.Table(
@@ -86,11 +99,40 @@ class Schedule(db.Model):
 
     def __repr__(self):
         return f'<Schedule {self.gym_class.name} {self.start_time}>'
+
+
+# Booking Model (links a client to a schedule)
+class Booking(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('client.id'), nullable=False)
+    schedule_id = db.Column(db.Integer, db.ForeignKey('schedule.id'), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    client = db.relationship('Client', backref='bookings')
+    schedule = db.relationship('Schedule', backref='bookings')
+
+    def __repr__(self):
+        return f'<Booking client={self.client_id} schedule={self.schedule_id}>'
     
 # Database Routs
 @vol_app.route("/")
 def hello_world():
-    return"<p>BDs can be found at >>/clients >>/trainers >>/classes</p>"
+    # Render the main index page so logout redirects to the home UI
+    return render_template('index.html')
+
+
+class Progress(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('client.id'), nullable=False)
+    trainer_id = db.Column(db.Integer, db.ForeignKey('trainer.id'), nullable=True)
+    entry = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    client = db.relationship('Client', backref='progress_entries')
+    trainer = db.relationship('Trainer', backref='progress_entries')
+
+    def __repr__(self):
+        return f'<Progress client={self.client_id} trainer={self.trainer_id} at={self.created_at}>'
 
 @vol_app.route("/clients")
 def get_clients():
@@ -135,6 +177,145 @@ def get_classes():
         }
         output.append(class_data)
     return {"classes": output}
+
+
+# Render trainee dashboard (uses templates/trainee.html)
+@vol_app.route('/trainee/<int:client_id>')
+def trainee_dashboard(client_id):
+    client = Client.query.get_or_404(client_id)
+    # eager load trainer and schedules for classes
+    classes = GymClass.query.options(joinedload(GymClass.trainer), joinedload(GymClass.schedules)).all()
+    trainers = Trainer.query.all()
+    return render_template('client.html', user=client, trainers=trainers, classes=classes)
+
+
+# Simple login route that authenticates a User and redirects based on role
+@vol_app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'GET':
+        return render_template('login.html')
+
+    email = request.form.get('email')
+    password = request.form.get('password')
+    if not email or not password:
+        return render_template('login.html', error='Email and password required')
+
+    user = User.query.filter_by(email=email).first()
+    if not user or not check_password_hash(user.password, password):
+        return render_template('login.html', error='Invalid credentials')
+
+    # Redirect based on role
+    if user.role == 'client':
+        client = Client.query.filter_by(email=user.email).first()
+        if client:
+            return redirect(url_for('trainee_dashboard', client_id=client.id))
+        else:
+            return redirect(url_for('hello_world'))
+    elif user.role == 'trainer':
+        # Redirect trainers to a trainer dashboard; pass user_id so we can try to match a Trainer
+        return redirect(url_for('trainer_dashboard') + f'?user_id={user.id}')
+    else:
+        return redirect(url_for('hello_world'))
+
+
+@vol_app.route('/logout')
+def logout():
+    # Clear the session and redirect to home/index. Be defensive: if sessions
+    # are unavailable (secret key unset or other env issues) we still redirect.
+    try:
+        session.clear()
+    except RuntimeError:
+        # sessions aren't available; ignore and continue to redirect
+        pass
+    return redirect(url_for('hello_world'))
+
+
+@vol_app.route('/trainer_dashboard')
+def trainer_dashboard():
+    # Try to locate User via query param, then map to Trainer
+    user_id = request.args.get('user_id', type=int)
+    user = User.query.get(user_id) if user_id else None
+
+    # Attempt to find a Trainer that matches user's username, otherwise fallback to first Trainer
+    trainer = None
+    if user:
+        trainer = Trainer.query.filter(Trainer.name.ilike(f"%{user.username}%")).first()
+    if not trainer:
+        trainer = Trainer.query.first()
+
+    # Load classes for that trainer
+    classes = GymClass.query.filter_by(trainer_id=trainer.id).all() if trainer else []
+
+    # Load clients for this trainer (clients enrolled in trainer's classes)
+    clients = []
+    if trainer:
+        # collect unique clients across the trainer's classes
+        client_set = set()
+        for c in trainer.classes:
+            for cl in c.clients:
+                if cl.id not in client_set:
+                    client_set.add(cl.id)
+                    clients.append(cl)
+
+    # Provide current_user-like object to template (user may be None)
+    return render_template('trainer.html', current_user=user, classes=classes, clients=clients)
+
+
+
+@vol_app.route('/add_progress', methods=['POST'])
+def add_progress():
+    client_id = request.form.get('client_id', type=int)
+    trainer_id = request.form.get('trainer_id', type=int)
+    entry = request.form.get('entry')
+    if not client_id or not entry:
+        return redirect(url_for('trainer_dashboard'))
+
+    prog = Progress(client_id=client_id, trainer_id=trainer_id, entry=entry)
+    db.session.add(prog)
+    db.session.commit()
+    return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_id}' if trainer_id else ''))
+
+
+# Booking endpoint: expects form POST with client_id and schedule_id
+@vol_app.route('/book', methods=['POST'])
+def book_session():
+    try:
+        client_id = int(request.form.get('client_id'))
+        schedule_id = int(request.form.get('schedule_id'))
+    except (TypeError, ValueError):
+        return "Invalid booking data", 400
+
+    # simple existence checks
+    client = Client.query.get(client_id)
+    schedule = Schedule.query.get(schedule_id)
+    if not client or not schedule:
+        return "Client or schedule not found", 404
+
+    # Prevent duplicate booking for same client and schedule
+    existing = Booking.query.filter_by(client_id=client_id, schedule_id=schedule_id).first()
+    if existing:
+        return redirect(url_for('trainee_dashboard', client_id=client_id))
+
+    booking = Booking(client_id=client_id, schedule_id=schedule_id)
+    db.session.add(booking)
+    db.session.commit()
+
+    return redirect(url_for('trainee_dashboard', client_id=client_id))
+
+
+@vol_app.route('/cancel_booking', methods=['POST'])
+def cancel_booking():
+    booking_id = request.form.get('booking_id', type=int)
+    client_id = request.form.get('client_id', type=int)
+    if not booking_id or not client_id:
+        return redirect(url_for('trainee_dashboard', client_id=client_id or 0))
+
+    booking = Booking.query.get(booking_id)
+    if booking and booking.client_id == client_id:
+        db.session.delete(booking)
+        db.session.commit()
+
+    return redirect(url_for('trainee_dashboard', client_id=client_id))
 
 # Run startup
 if __name__ == "__main__":
