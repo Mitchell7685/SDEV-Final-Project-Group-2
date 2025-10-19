@@ -17,6 +17,47 @@
     <h2>Welcome, {{ user.name }}!</h2>
     <p>You are logged in as a <strong>Client</strong>.</p>
 
+        <h3 class="mt-4">My Progress</h3>
+        <form method="post" action="/add_progress" class="mb-3">
+            <input type="hidden" name="client_id" value="{{ user.id }}">
+            <input type="hidden" name="redirect" value="trainee">
+            <div class="mb-2">
+                <textarea name="entry" class="form-control" placeholder="Add a progress note (visible to your trainer)"></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Progress</button>
+        </form>
+
+        {% if user.progress_entries %}
+            <ul class="list-group mb-4">
+            {% for p in user.progress_entries %}
+                <li class="list-group-item">
+                    <strong>{{ p.created_at.strftime('%Y-%m-%d %H:%M') }}</strong> — {{ p.entry }}
+                </li>
+            {% endfor %}
+            </ul>
+        {% endif %}
+
+        <h3 class="mt-4">Weekly Plan</h3>
+        {% set latest_plan = user.weekly_plans|sort(attribute='created_at')|last if user.weekly_plans else None %}
+        {% if latest_plan %}
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5>Weekly Plan (created {{ latest_plan.created_at.strftime('%Y-%m-%d') }})</h5>
+                <ul class="list-unstyled">
+                    <li><strong>Monday:</strong> {{ latest_plan.monday or '-' }}</li>
+                    <li><strong>Tuesday:</strong> {{ latest_plan.tuesday or '-' }}</li>
+                    <li><strong>Wednesday:</strong> {{ latest_plan.wednesday or '-' }}</li>
+                    <li><strong>Thursday:</strong> {{ latest_plan.thursday or '-' }}</li>
+                    <li><strong>Friday:</strong> {{ latest_plan.friday or '-' }}</li>
+                    <li><strong>Saturday:</strong> {{ latest_plan.saturday or '-' }}</li>
+                    <li><strong>Sunday:</strong> {{ latest_plan.sunday or '-' }}</li>
+                </ul>
+            </div>
+        </div>
+        {% else %}
+            <p><em>No weekly plan assigned yet.</em></p>
+        {% endif %}
+
         <h3>My Bookings</h3>
         {% if user.bookings %}
             {% for b in user.bookings %}
@@ -58,16 +99,31 @@
                 {{ gym_class.description }}<br>
                 Trainer: {{ gym_class.trainer.name }}<br>
                 {% for schedule in gym_class.schedules %}
+                    {# determine if the current user already has a booking for this schedule #}
+                    {% set booking_for_schedule = None %}
+                    {% for b in user.bookings %}
+                        {% if b.schedule_id == schedule.id %}
+                            {% set booking_for_schedule = b %}
+                        {% endif %}
+                    {% endfor %}
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
                             <em>{{ schedule.start_time.strftime('%A %b %d, %I:%M %p') }} – {{ schedule.end_time.strftime('%I:%M %p') }}</em>
                         </div>
                         <div>
-                            <form method="post" action="/book">
-                                <input type="hidden" name="client_id" value="{{ user.id }}">
-                                <input type="hidden" name="schedule_id" value="{{ schedule.id }}">
-                                <button class="btn btn-sm btn-primary" type="submit">Book</button>
-                            </form>
+                            {% if booking_for_schedule %}
+                                <form method="post" action="/cancel_booking">
+                                    <input type="hidden" name="booking_id" value="{{ booking_for_schedule.id }}">
+                                    <input type="hidden" name="client_id" value="{{ user.id }}">
+                                    <button class="btn btn-sm btn-danger" type="submit">Cancel</button>
+                                </form>
+                            {% else %}
+                                <form method="post" action="/book">
+                                    <input type="hidden" name="client_id" value="{{ user.id }}">
+                                    <input type="hidden" name="schedule_id" value="{{ schedule.id }}">
+                                    <button class="btn btn-sm btn-primary" type="submit">Book</button>
+                                </form>
+                            {% endif %}
                         </div>
                     </div>
                 {% endfor %}

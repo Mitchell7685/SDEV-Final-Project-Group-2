@@ -53,12 +53,30 @@
                     <textarea name="entry" class="form-control mb-2" placeholder="Add progress note"></textarea>
                     <button type="submit" class="btn btn-sm btn-outline-primary">Add Progress</button>
                 </form>
+
+                <hr>
+                <h5 class="mt-3">Create Weekly Plan</h5>
+                <form method="post" action="/add_weekly_plan">
+                    <input type="hidden" name="client_id" value="{{ client.id }}">
+                    <input type="hidden" name="trainer_id" value="{{ current_user.id if current_user else '' }}">
+                    <div class="row">
+                        <div class="col-sm-4 mb-2"><input name="monday" class="form-control" placeholder="Monday"></div>
+                        <div class="col-sm-4 mb-2"><input name="tuesday" class="form-control" placeholder="Tuesday"></div>
+                        <div class="col-sm-4 mb-2"><input name="wednesday" class="form-control" placeholder="Wednesday"></div>
+                        <div class="col-sm-4 mb-2"><input name="thursday" class="form-control" placeholder="Thursday"></div>
+                        <div class="col-sm-4 mb-2"><input name="friday" class="form-control" placeholder="Friday"></div>
+                        <div class="col-sm-4 mb-2"><input name="saturday" class="form-control" placeholder="Saturday"></div>
+                        <div class="col-sm-12 mb-2"><input name="sunday" class="form-control" placeholder="Sunday"></div>
+                    </div>
+                    <button class="btn btn-sm btn-success mt-2" type="submit">Save Weekly Plan</button>
+                </form>
             </div>
         </div>
         {% endfor %}
 
         <h3>Add New Class</h3>
         <form method="POST" action="/add_class">
+            <input type="hidden" name="trainer_user_id" value="{{ current_user.id if current_user else '' }}">
             <input type="text" name="class_name" class="form-control mb-2" placeholder="Class Name" required>
             <textarea name="description" class="form-control mb-2" placeholder="Description" required></textarea>
             <input type="number" name="capacity" class="form-control mb-2" placeholder="Capacity" required>

@@ -4,7 +4,7 @@ from flask_sqlalchemy import SQLAlchemy
 import os
 from datetime import datetime
 from sqlalchemy.orm import joinedload
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 
@@ -134,6 +134,26 @@ class Progress(db.Model):
     def __repr__(self):
         return f'<Progress client={self.client_id} trainer={self.trainer_id} at={self.created_at}>'
 
+
+class WeeklyPlan(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('client.id'), nullable=False)
+    trainer_id = db.Column(db.Integer, db.ForeignKey('trainer.id'), nullable=True)
+    monday = db.Column(db.Text)
+    tuesday = db.Column(db.Text)
+    wednesday = db.Column(db.Text)
+    thursday = db.Column(db.Text)
+    friday = db.Column(db.Text)
+    saturday = db.Column(db.Text)
+    sunday = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    client = db.relationship('Client', backref='weekly_plans')
+    trainer = db.relationship('Trainer', backref='weekly_plans')
+
+    def __repr__(self):
+        return f'<WeeklyPlan client={self.client_id} trainer={self.trainer_id} at={self.created_at}>'
+
 @vol_app.route("/clients")
 def get_clients():
     clients = Client.query.all()
@@ -261,17 +281,73 @@ def trainer_dashboard():
     return render_template('trainer.html', current_user=user, classes=classes, clients=clients)
 
 
+@vol_app.route('/add_class', methods=['POST'])
+def add_class():
+    # create a new GymClass and associate with a Trainer (try to map from User id)
+    class_name = request.form.get('class_name')
+    description = request.form.get('description')
+    capacity = request.form.get('capacity', type=int) or 20
+    trainer_user_id = request.form.get('trainer_user_id', type=int)
+
+    trainer = None
+    if trainer_user_id:
+        user = User.query.get(trainer_user_id)
+        if user:
+            trainer = Trainer.query.filter(Trainer.name.ilike(f"%{user.username}%")).first()
+    if not trainer:
+        trainer = Trainer.query.first()
+
+    if not class_name or not trainer:
+        # nothing to do, redirect back to trainer dashboard
+        return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_user_id}' if trainer_user_id else ''))
+
+    gym_class = GymClass(name=class_name, description=description, capacity=capacity, trainer_id=trainer.id)
+    db.session.add(gym_class)
+    db.session.commit()
+
+    return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_user_id}' if trainer_user_id else ''))
+
+
 
 @vol_app.route('/add_progress', methods=['POST'])
 def add_progress():
     client_id = request.form.get('client_id', type=int)
     trainer_id = request.form.get('trainer_id', type=int)
     entry = request.form.get('entry')
+    # support a 'redirect' parameter so clients can submit progress from trainee page
+    redirect_to = request.form.get('redirect')
     if not client_id or not entry:
+        if redirect_to == 'trainee':
+            return redirect(url_for('trainee_dashboard', client_id=client_id or 0))
         return redirect(url_for('trainer_dashboard'))
 
     prog = Progress(client_id=client_id, trainer_id=trainer_id, entry=entry)
     db.session.add(prog)
+    db.session.commit()
+    if redirect_to == 'trainee':
+        return redirect(url_for('trainee_dashboard', client_id=client_id))
+    return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_id}' if trainer_id else ''))
+
+
+@vol_app.route('/add_weekly_plan', methods=['POST'])
+def add_weekly_plan():
+    client_id = request.form.get('client_id', type=int)
+    trainer_id = request.form.get('trainer_id', type=int)
+    if not client_id:
+        return redirect(url_for('trainer_dashboard'))
+
+    plan = WeeklyPlan(
+        client_id=client_id,
+        trainer_id=trainer_id,
+        monday=request.form.get('monday'),
+        tuesday=request.form.get('tuesday'),
+        wednesday=request.form.get('wednesday'),
+        thursday=request.form.get('thursday'),
+        friday=request.form.get('friday'),
+        saturday=request.form.get('saturday'),
+        sunday=request.form.get('sunday'),
+    )
+    db.session.add(plan)
     db.session.commit()
     return redirect(url_for('trainer_dashboard') + (f'?user_id={trainer_id}' if trainer_id else ''))
 
@@ -316,6 +392,39 @@ def cancel_booking():
         db.session.commit()
 
     return redirect(url_for('trainee_dashboard', client_id=client_id))
+
+@vol_app.route('/register', methods=['GET', 'POST'])
+def register():
+    if request.method == 'GET':
+        return render_template('register.html')
+
+    username = request.form.get('username')
+    password = request.form.get('password')
+    role = request.form.get('role')
+    email = request.form.get('email') or f"{username}@example.com"
+
+    if not username or not password or not role:
+        return render_template('register.html', error='All fields required')
+
+    if User.query.filter_by(email=email).first():
+        return render_template('register.html', error='Email already exists')
+
+    hashed = generate_password_hash(password)
+    user = User(email=email, username=username, password=hashed, role=role)
+    db.session.add(user)
+    db.session.commit()
+
+    # Create associated domain objects
+    if role == 'client':
+        client = Client(name=username, email=email)
+        db.session.add(client)
+    elif role == 'trainer':
+        trainer = Trainer(name=username, specialty='')
+        db.session.add(trainer)
+
+    db.session.commit()
+    return redirect(url_for('login'))
+
 
 # Run startup
 if __name__ == "__main__":
